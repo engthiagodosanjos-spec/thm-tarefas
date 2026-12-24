@@ -155,6 +155,10 @@
   .client-clear.show{display:flex}
   .client-clear svg{width:17px;height:17px;color:var(--cinza)}
   .ph-fill{background:#FFF3C4;color:#7a5c00;font-weight:800;padding:0 4px;border-radius:5px}
+  .prazo-box{background:#FFF9E6;border:1.6px solid var(--amarelo);border-radius:13px;padding:13px 14px;margin:4px 0 14px}
+  .prazo-box .t{font-size:11px;font-weight:800;color:#8a6d00;text-transform:uppercase;letter-spacing:.4px}
+  .prazo-box .d{font-size:21px;font-weight:800;color:var(--azul-escuro);margin-top:3px}
+  .prazo-box .s{font-size:11.5px;color:var(--cinza);margin-top:3px;line-height:1.4}
   .head-ctrls{display:flex;align-items:center;gap:2px;flex:none}
   .list-star{width:34px;height:34px;border-radius:9px;display:flex;align-items:center;justify-content:center;flex:none}
   .list-star svg{width:21px;height:21px;fill:none;stroke:var(--cinza);stroke-width:1.8}
@@ -756,18 +760,73 @@ function saveMsg(id){
 }
 
 /* ---- Preencher campos {{...}} antes de copiar/enviar ---- */
-function fillPlaceholders(text,cb){
-  var re=/\{\{\s*([^}]+?)\s*\}\}/g, found=[], seen={}, m;
-  while((m=re.exec(text))!==null){var k=m[1];if(!seen[k]){seen[k]=true;found.push(k);}}
-  if(found.length===0){cb(text);return;}
-  var out=text;
-  for(var i=0;i<found.length;i++){
-    var v=prompt('Preencher "'+found[i]+'":',"");
-    if(v===null){return;} // cancelou
-    var rx=new RegExp("\\{\\{\\s*"+found[i].replace(/[.*+?^${}()|[\]\\]/g,"\\$&")+"\\s*\\}\\}","g");
-    out=out.replace(rx,v);
+/* ===== Datas / dias úteis (prazo ANEEL) ===== */
+function parseDataBR(iso){ var p=(iso||"").split("-"); if(p.length!==3)return null; return new Date(+p[0],+p[1]-1,+p[2]); }
+function fmtBR(d){ if(!d)return ""; var x=function(n){return (n<10?"0":"")+n;}; return x(d.getDate())+"/"+x(d.getMonth()+1)+"/"+d.getFullYear(); }
+function pascoa_(ano){ var a=ano%19,b=Math.floor(ano/100),c=ano%100,dd=Math.floor(b/4),e=b%4,f=Math.floor((b+8)/25),g=Math.floor((b-f+1)/3),h=(19*a+b-dd-g+15)%30,i=Math.floor(c/4),k=c%4,l=(32+2*e+2*i-h-k)%7,mo=Math.floor((a+11*h+22*l)/451),mes=Math.floor((h+l-7*mo+114)/31),dia=((h+l-7*mo+114)%31)+1; return new Date(ano,mes-1,dia); }
+function feriados_(ano){ var fx=[[1,1],[4,21],[5,1],[9,7],[10,12],[11,2],[11,15],[11,20],[12,25]],s={}; fx.forEach(function(m){s[ano+"-"+m[0]+"-"+m[1]]=1;}); var pa=pascoa_(ano),sx=new Date(pa.getTime()); sx.setDate(pa.getDate()-2); s[sx.getFullYear()+"-"+(sx.getMonth()+1)+"-"+sx.getDate()]=1; return s; }
+function ehFeriado_(d){ return !!feriados_(d.getFullYear())[d.getFullYear()+"-"+(d.getMonth()+1)+"-"+d.getDate()]; }
+function ehUtil_(d){ var w=d.getDay(); return w!==0 && w!==6 && !ehFeriado_(d); }
+function addDiasUteis(data,n){ var d=new Date(data.getTime()),add=0; while(add<n){ d.setDate(d.getDate()+1); if(ehUtil_(d))add++; } return d; }
+function addDiasCorridos(data,n){ var d=new Date(data.getTime()); d.setDate(d.getDate()+n); return d; }
+
+/* Classifica os campos {{...}}: texto, data (calendário) ou prazo (cálculo) */
+function classificarTokens(text){
+  var re=/\{\{\s*([^}]+?)\s*\}\}/g, m, tokens=[], seen={};
+  while((m=re.exec(text))!==null){
+    var raw=m[1], low=raw.toLowerCase(), tipo, label, extra=null;
+    var md=low.match(/^data(?::\s*(.+))?$/);
+    var mp=low.match(/^prazo:\s*(\d+)\s*([uc])(?::\s*(.+))?$/);
+    if(md){ tipo="data"; label=(md[1]||"Data").trim(); }
+    else if(mp){ tipo="prazo"; label=raw; extra={n:+mp[1],unit:mp[2],ref:(mp[3]||"").trim()}; }
+    else if(low==="nome"||low==="cliente"){ tipo="texto"; label="Nome do cliente"; }
+    else { tipo="texto"; label=raw; }
+    var key=tipo+"|"+label.toLowerCase()+"|"+(extra?JSON.stringify(extra):"");
+    if(!seen[key]){ seen[key]=1; tokens.push({raw:raw,tipo:tipo,label:label,extra:extra}); }
   }
-  cb(out);
+  return tokens;
+}
+
+/* Abre a telinha de preenchimento (texto + calendário + prazo automático) */
+function fillPlaceholders(text,cb){
+  var tokens=classificarTokens(text);
+  if(tokens.length===0){ cb(text); return; }
+  var textos=tokens.filter(function(t){return t.tipo==="texto";});
+  var datas =tokens.filter(function(t){return t.tipo==="data";});
+  var prazos=tokens.filter(function(t){return t.tipo==="prazo";});
+
+  var h='<div class="modal-grab"></div><h3>📅 Preencher mensagem</h3>';
+  textos.forEach(function(t,i){
+    var pre=(/nome|cliente/i.test(t.raw)&&state.clientName)?esc(state.clientName):"";
+    h+='<div class="field"><label>'+esc(t.label)+'</label><input id="f_txt_'+i+'" placeholder="Digite..." value="'+pre+'"></div>';
+  });
+  datas.forEach(function(t,i){
+    h+='<div class="field"><label>'+esc(t.label)+'</label><input id="f_data_'+i+'" type="date"></div>';
+  });
+  if(prazos.length){
+    h+='<div class="prazo-box"><div class="t">⏱️ Prazo regulamentar — ANEEL</div><div class="d" id="prazoData">selecione a data</div><div class="s">'+prazos[0].extra.n+' '+(prazos[0].extra.unit==="u"?"dias úteis":"dias corridos")+' a partir da data (REN 1.000/2021) · não conta fins de semana e feriados nacionais · confira feriados locais</div></div>';
+  }
+  h+='<div class="modal-actions"><button class="btn btn-ghost" onclick="closeModal()">Cancelar</button><button class="btn btn-verde" id="fillOk">Confirmar</button></div>';
+  openModal(h);
+
+  function dataPorRef(ref){
+    var idx=0;
+    if(ref){ for(var i=0;i<datas.length;i++){ if(datas[i].label.toLowerCase()===ref.toLowerCase()){idx=i;break;} } }
+    var el=document.getElementById("f_data_"+idx); return el?parseDataBR(el.value):null;
+  }
+  function calcPrazo(p){ var base=dataPorRef(p.extra.ref); if(!base)return null; return p.extra.unit==="u"?addDiasUteis(base,p.extra.n):addDiasCorridos(base,p.extra.n); }
+  function atualizarPrazo(){ if(!prazos.length)return; var r=calcPrazo(prazos[0]), b=document.getElementById("prazoData"); if(b) b.textContent = r?("até "+fmtBR(r)):"selecione a data"; }
+  datas.forEach(function(t,i){ var el=document.getElementById("f_data_"+i); if(el) el.addEventListener("change",atualizarPrazo); });
+
+  document.getElementById("fillOk").onclick=function(){
+    for(var i=0;i<datas.length;i++){ var el=document.getElementById("f_data_"+i); if(!el.value){ toast("Selecione: "+datas[i].label,"err"); el.focus(); return; } }
+    var out=text;
+    function repl(raw,val){ var rx=new RegExp("\\{\\{\\s*"+raw.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")+"\\s*\\}\\}","g"); out=out.replace(rx,val); }
+    textos.forEach(function(t,i){ repl(t.raw, document.getElementById("f_txt_"+i).value||""); });
+    datas.forEach(function(t,i){ repl(t.raw, fmtBR(parseDataBR(document.getElementById("f_data_"+i).value))); });
+    prazos.forEach(function(p){ var r=calcPrazo(p); repl(p.raw, r?fmtBR(r):""); });
+    closeModal(); cb(out);
+  };
 }
 function applyClientName(text){
   if(!state.clientName||!state.clientName.trim())return text;
